@@ -56,7 +56,7 @@ public sealed class CodexAppServerClient : IAsyncDisposable
                 {
                     name = "codex-quota-widget",
                     title = "Codex Quota Widget",
-                    version = "0.1.0"
+                    version = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "1.4.0"
                 },
                 capabilities = new
                 {
@@ -185,6 +185,9 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
+        catch (IOException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
     }
 
     private void EnsureRunning()
@@ -256,14 +259,18 @@ public sealed class CodexAppServerClient : IAsyncDisposable
         _lifetime.Cancel();
         _tracker.FailAll(new ObjectDisposedException(nameof(CodexAppServerClient)));
 
-        if (_process is { HasExited: false })
+        if (_process is not null)
         {
             try
             {
-                _process.StandardInput.Close();
-                if (!await Task.Run(() => _process.WaitForExit(1_000)).ConfigureAwait(false))
+                if (!_process.HasExited)
                 {
-                    _process.Kill(entireProcessTree: true);
+                    try { _process.StandardInput.Close(); }
+                    catch (IOException) { }
+                    if (!await Task.Run(() => _process.WaitForExit(1_000)).ConfigureAwait(false))
+                    {
+                        _process.Kill(entireProcessTree: true);
+                    }
                 }
             }
             catch (InvalidOperationException)

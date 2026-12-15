@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using CodexQuotaWidget.Codex;
 using CodexQuotaWidget.Core;
 
 namespace CodexQuotaWidget.App;
@@ -26,11 +27,24 @@ public sealed class WidgetSettings
     public UiLanguage Language { get; set; } = UiLanguage.Chinese;
     public string TrayEmoji { get; set; } = TrayEmojiValue.Default;
     public DateTimeOffset? ResetCreditExpiresAt { get; set; }
+    public CodexAccountStamp? ResetCreditStamp { get; set; }
     public bool ResetCreditReminderEnabled { get; set; } = true;
     public bool FollowCodexLifecycle { get; set; }
     public string? LastResetReminderKey { get; set; }
     public double? Left { get; set; }
     public double? Top { get; set; }
+
+    public void ValidateReminderCache(CodexAccountStamp stamp)
+    {
+        if (stamp != default && ResetCreditStamp == stamp)
+        {
+            return;
+        }
+
+        ResetCreditStamp = null;
+        ResetCreditExpiresAt = null;
+        LastResetReminderKey = null;
+    }
 }
 
 public sealed class SettingsStore

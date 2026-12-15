@@ -66,17 +66,9 @@ public sealed class ResetCreditsClient : IDisposable
 
     private static string? FindAuthPath()
     {
-        var candidates = new[]
-        {
-            Environment.GetEnvironmentVariable("CODEX_HOME"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex"),
-            @"C:\CodexHome"
-        };
-
-        return candidates
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.Combine(path!, "auth.json"))
-            .FirstOrDefault(File.Exists);
+        // Never look in another profile when the active account is switching.
+        var path = Path.Combine(CodexAccountStamp.Home, "auth.json");
+        return File.Exists(path) ? path : null;
     }
 
     public void Dispose()

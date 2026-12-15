@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <Compile Include="..\..\src\CodexQuotaWidget.App\SettingsStore.cs" Link="SettingsStore.cs" />
     <ProjectReference Include="..\..\src\CodexQuotaWidget.Core\CodexQuotaWidget.Core.csproj" />
     <ProjectReference Include="..\..\src\CodexQuotaWidget.Codex\CodexQuotaWidget.Codex.csproj" />
   </ItemGroup>

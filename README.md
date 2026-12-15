@@ -74,6 +74,12 @@
 
 内置深夜蓝、石墨黑、纸张白、极光绿四套主题；支持自定义**彩色 Emoji** 托盘图标，以及中英文一键切换。让它融入你的桌面，而不是突兀地存在。
 
+### 🔄 跟随 Cockpit Tools 切换账号
+
+在 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools) 的账号管理页切换默认 Codex 账号，浮窗会自动清空上一账号的余量、预警和卡片，再查询新账号的 5H、周额度与重置时间。极简模式会短暂显示「切换中」。无需额外设置，浏览或勾选账号不会切换浮窗。
+
+浮窗跟随同一个 `CODEX_HOME` 下的登录状态，未设置时使用 `%USERPROFILE%\.codex`。独立目录中的其他实例不影响它。余量取自 Codex 的最新查询，可能与 Cockpit 上次缓存的百分比略有差异。
+
 ### 🤝 跟随 Codex 生命周期
 
 勾选“**跟随 Codex 启动和关闭**”后：
@@ -155,9 +161,9 @@ CodexQuotaWidget
 
 - **Codex quota / rate limit：** 通过本地 `codex app-server` 的 JSON-RPC 接口读取。
 - **Reset Credit：** 使用本机已有登录凭据查询，不写入设置或日志。
-- **本地存储：** `%LOCALAPPDATA%\CodexQuotaWidget`，仅保存 UI 偏好、窗口位置、最近缓存的到期时间与提醒状态。
+- 本地设置保存在 `%LOCALAPPDATA%\CodexQuotaWidget`，包括 UI 偏好、窗口位置、最近缓存的到期时间、提醒状态及用于验证缓存的文件修改时间。
 
-> **兼容性说明：** 如果 Codex 的内部接口发生变动，Reset Credit 查询可能暂时失效；额度监控仍可继续工作，浮窗会保留最近一次成功获取的卡片倒计时。
+> 重置卡查询暂时失败时，浮窗仍会查询额度。只有登录标记未变时，浮窗才会保留最近一次成功获取的卡片倒计时。
 
 ---
 
@@ -285,6 +291,12 @@ The entire widget turns **red** when either the 5-hour or weekly quota falls bel
 
 Choose Midnight, Graphite, Paper, or Aurora. Use a custom, full-colour Emoji tray icon and switch Chinese / English instantly.
 
+#### 🔄 Follow account switches in Cockpit Tools
+
+Switch the default Codex account in [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools). The widget briefly shows “Switching…” while it clears previous balances, warnings and cards and fetches the new account’s 5H and weekly limits, reset times and cards. No setup is needed. Browsing or selecting rows leaves the active account unchanged.
+
+The widget follows the login in its own `CODEX_HOME`, which defaults to `%USERPROFILE%\.codex`. Other instances with separate directories are independent. Fresh Codex results may differ slightly from the last values cached by Cockpit.
+
 #### 🤝 Follow Codex Lifecycle
 
 With **Follow Codex start and exit** enabled, the widget waits quietly after Windows sign-in, appears when Codex opens, and exits a few seconds after Codex truly closes. The per-user watcher is lightweight and can be disabled at any time.
@@ -361,9 +373,9 @@ CodexQuotaWidget
 
 - **Codex quota / rate limit:** Read from the local `codex app-server` JSON-RPC interface.
 - **Reset Credits:** Queried with existing local credentials and never written to settings or logs.
-- **Local storage:** `%LOCALAPPDATA%\CodexQuotaWidget`, containing only UI preferences, window position, cached nearest expiry, and reminder state.
+- Local settings in `%LOCALAPPDATA%\CodexQuotaWidget` include UI preferences, window position, cached nearest expiry, reminder state and file modification times for cache validation.
 
-> **Compatibility note:** If Codex changes an internal interface, Reset Credit lookup may temporarily stop working. Quota monitoring continues, and the widget keeps the most recently retrieved card countdown.
+> Quota monitoring continues if Reset Credit lookup fails. The widget only reuses a cached countdown while the login markers remain unchanged.
 
 ---
 

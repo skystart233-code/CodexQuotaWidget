@@ -172,6 +172,27 @@ public partial class MainWindow : Window
         UpdateMinimalSecondary();
     }
 
+    public void BeginAccountSwitch()
+    {
+        _snapshot = null;
+        _hasSnapshot = false;
+        _selectedRemaining = null;
+        _selectedResetsAt = null;
+        _selectedWindowDurationMins = null;
+        _selectedValueAvailable = false;
+        _isQuotaCritical = false;
+        _hasResetCreditDetails = false;
+        _resetCreditCount = null;
+        _resetCreditIssuedAt = null;
+        _resetCreditExpiresAt = null;
+        ValueText.Text = "…";
+        MiniValueText.Text = UiText.For(_language, "切换中", "Switching…");
+        UpdateQuotaDetails();
+        UpdateResetCardText();
+        UpdateMinimalSecondary();
+        SetStatus(UiText.For(_language, "正在切换账号…", "Switching accounts…"), false);
+    }
+
     public void RenderSnapshot(QuotaSnapshot snapshot, QuotaPeriod period)
     {
         if (!_hasResetCreditDetails)
@@ -209,6 +230,11 @@ public partial class MainWindow : Window
     {
         _statusIsError = isError;
         StatusText.Text = text;
+        MiniStatusDot.ToolTip = text;
+        if (isError && !_hasSnapshot)
+        {
+            ValueText.Text = MiniValueText.Text = "--";
+        }
         ApplyVisualState();
     }
 
@@ -255,6 +281,7 @@ public partial class MainWindow : Window
         }
         else
         {
+            ResetCardPanel.ToolTip = null;
             ResetExpiryText.Text = _resetCreditCount is 0
                 ? UiText.For(_language, "暂无可用卡", "No cards available")
                 : UiText.For(_language, "正在查询到期时间", "Checking expiry…");
@@ -267,6 +294,7 @@ public partial class MainWindow : Window
         {
             MiniDivider.Visibility = Visibility.Collapsed;
             MiniSecondaryText.Visibility = Visibility.Collapsed;
+            MiniSecondaryText.Text = string.Empty;
             MiniSecondaryText.ToolTip = null;
             return;
         }

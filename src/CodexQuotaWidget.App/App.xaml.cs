@@ -16,6 +16,11 @@ public partial class App : System.Windows.Application
     private const string WatcherMutexName = "Local\\CodexQuotaWidget.CodexWatcher";
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private readonly string _codexHome = CodexAccountStamp.Home;
+    private CodexAccountStamp _account;
+    private CancellationTokenSource _accountLifetime = new();
+    private bool _switchPending;
+    private Action<QuotaSnapshot>? _onSnapshot;
     private readonly SettingsStore _settingsStore = new();
     private readonly ResetCreditsClient _resetCreditsClient = new();
     private MainWindow? _window;
@@ -60,6 +65,8 @@ public partial class App : System.Windows.Application
         try
         {
             _settings = _settingsStore.Load();
+            _account = CodexAccountStamp.Read(_codexHome);
+            _settings.ValidateReminderCache(_account);
             if (_settings.FollowCodexLifecycle)
             {
                 // Refresh the registered path after an app update or a moved release folder.
@@ -74,7 +81,7 @@ public partial class App : System.Windows.Application
                 _settings.ResetCreditReminderEnabled,
                 _settings.FollowCodexLifecycle);
             RestorePosition(_window, _settings);
-            _window.RefreshRequested += () => _ = RefreshAsync(forceReconnect: false, forceResetCredits: true);
+            _window.RefreshRequested += () => _ = RefreshAsync(forceResetCredits: true);
             _window.PeriodSelected += SelectPeriod;
             _window.MinimalModeSelected += SelectMinimalMode;
             _window.ThemeSelected += SelectTheme;
@@ -87,7 +94,8 @@ public partial class App : System.Windows.Application
             _window.Show();
 
             CreateTrayIcon();
-            _ = RefreshAsync(forceReconnect: false, forceResetCredits: true);
+            _ = RefreshAsync(forceResetCredits: true);
+            _ = WatchAccountAsync(_lifetime.Token);
             _ = RunPeriodicRefreshAsync(_lifetime.Token);
             if (_managedByCodex || _settings.FollowCodexLifecycle)
             {
@@ -109,6 +117,8 @@ public partial class App : System.Windows.Application
     protected override void OnExit(ExitEventArgs e)
     {
         _lifetime.Cancel();
+        _accountLifetime.Cancel();
+        _accountLifetime.Dispose();
         ReleaseSingleInstance();
         base.OnExit(e);
     }
@@ -164,42 +174,106 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private async Task RefreshAsync(bool forceReconnect, bool forceResetCredits)
+    // These continuations stay on the UI dispatcher. Invalidate first, then wait
+    // one quiet tick for Cockpit to finish replacing the files before reconnecting.
+    private async Task WatchAccountAsync(CancellationToken cancellationToken)
     {
-        if (_isExiting || _window is null)
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                var stamp = CodexAccountStamp.Read(_codexHome);
+                if (stamp != _account)
+                {
+                    _account = stamp;
+                    _switchPending = true;
+                    _accountLifetime.Cancel();
+                    _accountLifetime.Dispose();
+                    _accountLifetime = new CancellationTokenSource();
+                    _snapshot = null;
+                    _resetCredits = [];
+                    _lastResetCreditsAttemptAt = null;
+                    _settings.ValidateReminderCache(default);
+                    _settingsStore.Save(_settings);
+                    _window?.BeginAccountSwitch();
+                }
+                else if (_switchPending)
+                {
+                    _switchPending = false;
+                    _ = ReconnectAsync(_accountLifetime.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+    }
+
+    private bool IsCurrent(CancellationToken token) =>
+        !_isExiting && !token.IsCancellationRequested && !_switchPending &&
+        _account == CodexAccountStamp.Read(_codexHome);
+
+    private async Task ReconnectAsync(CancellationToken token)
+    {
+        await RefreshAsync(forceResetCredits: true, reconnect: true);
+        if (!IsCurrent(token) || _snapshot is not null)
         {
             return;
         }
 
-        await _refreshGate.WaitAsync(_lifetime.Token).ConfigureAwait(false);
+        // A switch can finish before the new login is ready for its first query.
+        try { await Task.Delay(TimeSpan.FromSeconds(3), token); }
+        catch (OperationCanceledException) { return; }
+        if (IsCurrent(token) && _snapshot is null)
+        {
+            await RefreshAsync(forceResetCredits: true, reconnect: true);
+        }
+    }
+
+    private async Task RefreshAsync(bool forceResetCredits, bool reconnect = false)
+    {
+        if (_isExiting || _window is null || _switchPending)
+        {
+            return;
+        }
+
+        var token = _accountLifetime.Token;
+        try { await _refreshGate.WaitAsync(token); }
+        catch (OperationCanceledException) { return; }
         try
         {
-            await Dispatcher.InvokeAsync(() => _window.SetStatus(T("正在同步…", "Syncing…"), isError: false));
-            if (forceReconnect || _service is null)
+            if (!IsCurrent(token)) return;
+            _window.SetStatus(T("正在同步…", "Syncing…"), isError: false);
+            if (reconnect || _service is null)
             {
-                await DisposeServiceAsync().ConfigureAwait(false);
-                var client = new CodexAppServerClient();
-                _service = new CodexQuotaService(client);
-                _service.SnapshotReceived += OnSnapshotReceived;
-                await _service.StartAsync(_lifetime.Token).ConfigureAwait(false);
+                await DisposeServiceAsync();
+                if (!IsCurrent(token)) return;
+                var service = new CodexQuotaService(new CodexAppServerClient());
+                _service = service;
+                _onSnapshot = snapshot => Dispatcher.InvokeAsync(() =>
+                {
+                    if (!ReferenceEquals(service, _service) || !IsCurrent(token)) return;
+                    _snapshot = snapshot;
+                    _window.RenderSnapshot(snapshot, _settings.SelectedPeriod);
+                    _window.SetStatus($"{T("已同步 ", "Synced ")}{snapshot.SyncedAt:HH:mm:ss}", false);
+                    CheckResetReminder();
+                });
+                service.SnapshotReceived += _onSnapshot;
+                await service.StartAsync(token);
             }
             else
             {
-                await _service.RefreshAsync(_lifetime.Token).ConfigureAwait(false);
+                await _service.RefreshAsync(token);
             }
 
-            await RefreshResetCreditsAsync(forceResetCredits).ConfigureAwait(false);
+            if (IsCurrent(token)) await RefreshResetCreditsAsync(forceResetCredits, token);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-        {
-        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            await DisposeServiceAsync().ConfigureAwait(false);
+            await DisposeServiceAsync();
+            if (!IsCurrent(token)) return;
             var message = exception.InnerException?.Message ?? exception.Message;
-            await Dispatcher.InvokeAsync(() => _window?.SetStatus(
-                $"{T("同步失败：", "Sync failed: ")}{Shorten(message, 48)}",
-                isError: true));
+            _window.SetStatus($"{T("同步失败：", "Sync failed: ")}{Shorten(message, 48)}", true);
         }
         finally
         {
@@ -207,30 +281,17 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void OnSnapshotReceived(QuotaSnapshot snapshot)
-    {
-        _snapshot = snapshot;
-        _ = Dispatcher.InvokeAsync(() =>
-        {
-            _window?.RenderSnapshot(snapshot, _settings.SelectedPeriod);
-            _window?.SetStatus($"{T("已同步 ", "Synced ")}{snapshot.SyncedAt:HH:mm:ss}", isError: false);
-            CheckResetReminder();
-        });
-    }
-
     private async Task RunPeriodicRefreshAsync(CancellationToken cancellationToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
         try
         {
-            while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false))
+            while (await timer.WaitForNextTickAsync(cancellationToken))
             {
-                await RefreshAsync(forceReconnect: false, forceResetCredits: false).ConfigureAwait(false);
+                await RefreshAsync(forceResetCredits: false);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     private void SelectPeriod(QuotaPeriod period)
@@ -424,7 +485,7 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private async Task RefreshResetCreditsAsync(bool force)
+    private async Task RefreshResetCreditsAsync(bool force, CancellationToken token)
     {
         var now = DateTimeOffset.Now;
         if (!force && _lastResetCreditsAttemptAt is DateTimeOffset last &&
@@ -436,21 +497,20 @@ public partial class App : System.Windows.Application
         _lastResetCreditsAttemptAt = now;
         try
         {
-            var credits = await _resetCreditsClient.ReadAsync(_lifetime.Token).ConfigureAwait(false);
+            var credits = await _resetCreditsClient.ReadAsync(token);
+            if (!IsCurrent(token)) return;
             _resetCredits = credits;
             var nearest = credits
                 .Where(credit => credit.ExpiresAt > now)
                 .OrderBy(credit => credit.ExpiresAt)
                 .FirstOrDefault();
             _settings.ResetCreditExpiresAt = nearest?.ExpiresAt;
+            _settings.ResetCreditStamp = _account;
             _settingsStore.Save(_settings);
-            await Dispatcher.InvokeAsync(() =>
-            {
-                _window?.SetResetCredits(credits, _settings.ResetCreditReminderEnabled);
-                CheckResetReminder();
-            });
+            _window?.SetResetCredits(credits, _settings.ResetCreditReminderEnabled);
+            CheckResetReminder();
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
         }
         catch (Exception)
@@ -462,6 +522,7 @@ public partial class App : System.Windows.Application
 
     private void CheckResetReminder()
     {
+        if (_isExiting || !IsCurrent(_accountLifetime.Token)) return;
         var count = _resetCredits.Count > 0
             ? _resetCredits.Count(credit => credit.ExpiresAt > DateTimeOffset.Now)
             : _snapshot?.ResetCreditCount;
@@ -529,7 +590,7 @@ public partial class App : System.Windows.Application
         var weekItem = new Forms.ToolStripMenuItem(T("显示周额度剩余", "Show weekly remaining")) { Name = "Week" };
         weekItem.Click += (_, _) => Dispatcher.Invoke(() => SelectPeriod(QuotaPeriod.Week));
         var refreshItem = new Forms.ToolStripMenuItem(T("立即刷新", "Refresh now"));
-        refreshItem.Click += (_, _) => _ = RefreshAsync(forceReconnect: false, forceResetCredits: true);
+        refreshItem.Click += (_, _) => Dispatcher.Invoke(() => { _ = RefreshAsync(forceResetCredits: true); });
         var themeMenu = new Forms.ToolStripMenuItem(T("主题", "Theme")) { Name = "Themes" };
         foreach (var theme in Enum.GetValues<WidgetTheme>())
         {
@@ -679,8 +740,9 @@ public partial class App : System.Windows.Application
 
         var service = _service;
         _service = null;
-        service.SnapshotReceived -= OnSnapshotReceived;
-        await service.DisposeAsync().ConfigureAwait(false);
+        service.SnapshotReceived -= _onSnapshot;
+        _onSnapshot = null;
+        await service.DisposeAsync();
     }
 
     private async Task ShutdownAsync()
@@ -692,10 +754,19 @@ public partial class App : System.Windows.Application
 
         _isExiting = true;
         _lifetime.Cancel();
+        _accountLifetime.Cancel();
         _trayIcon?.Dispose();
         _trayEmojiIcon?.Dispose();
-        _resetCreditsClient.Dispose();
-        await DisposeServiceAsync().ConfigureAwait(false);
+        await _refreshGate.WaitAsync();
+        try
+        {
+            _resetCreditsClient.Dispose();
+            await DisposeServiceAsync();
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
         await Dispatcher.InvokeAsync(() =>
         {
             if (_window is not null)

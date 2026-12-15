@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodexQuotaWidget.App;
 using CodexQuotaWidget.Codex;
 using CodexQuotaWidget.Core;
 
@@ -14,6 +15,8 @@ if (args.Contains("--live-reset", StringComparer.OrdinalIgnoreCase))
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Cockpit 切号与登录文件独立变更", () => RunSync(TestAccountStamp)),
+    ("重置卡缓存按账号变更失效，保留 UI 偏好", () => RunSync(TestReminderCache)),
     ("300 分钟映射为 5H 并保留重置时间", () => RunSync(TestFiveHours)),
     ("额度窗口字段改名仍可识别", () => RunSync(TestRenamedWindows)),
     ("10080 分钟映射为周额度且支持小数", () => RunSync(TestWeekDecimal)),
@@ -57,6 +60,62 @@ static Task RunSync(Action action)
 }
 
 static JsonElement Json(string value) => JsonDocument.Parse(value).RootElement.Clone();
+
+static void TestAccountStamp()
+{
+    var directory = Directory.CreateTempSubdirectory("quota-stamp-");
+    var marker = Path.Combine(directory.FullName, CodexAccountStamp.CockpitMarker);
+    var login = Path.Combine(directory.FullName, "auth.json");
+    try
+    {
+        Equal(default(CodexAccountStamp), CodexAccountStamp.Read(directory.FullName));
+        File.WriteAllText(login, "{}");
+        var standalone = CodexAccountStamp.Read(directory.FullName);
+        True(standalone.LoginWriteUtc != 0 && standalone.CockpitWriteUtc == 0);
+        File.WriteAllText(marker, "{}");
+        var original = CodexAccountStamp.Read(directory.FullName);
+        True(original != standalone);
+        Equal(original, CodexAccountStamp.Read(directory.FullName));
+        File.SetLastWriteTimeUtc(marker, DateTime.UtcNow.AddMinutes(-10));
+        var switched = CodexAccountStamp.Read(directory.FullName);
+        True(switched != original);
+        File.SetLastWriteTimeUtc(login, DateTime.UtcNow.AddMinutes(-5));
+        True(CodexAccountStamp.Read(directory.FullName) != switched);
+        File.Delete(marker);
+        Equal(0L, CodexAccountStamp.Read(directory.FullName).CockpitWriteUtc);
+    }
+    finally
+    {
+        File.Delete(marker);
+        File.Delete(login);
+        directory.Delete();
+    }
+}
+
+static void TestReminderCache()
+{
+    var a = new CodexAccountStamp(123, 456);
+    var expiry = DateTimeOffset.UtcNow.AddHours(5);
+    var settings = new WidgetSettings
+    {
+        SelectedPeriod = QuotaPeriod.FiveHours,
+        ResetCreditReminderEnabled = false,
+        ResetCreditStamp = a,
+        ResetCreditExpiresAt = expiry,
+        LastResetReminderKey = "sent"
+    };
+    settings = JsonSerializer.Deserialize<WidgetSettings>(JsonSerializer.Serialize(settings))!;
+    settings.ValidateReminderCache(a);
+    Equal(expiry, settings.ResetCreditExpiresAt);
+    Equal("sent", settings.LastResetReminderKey);
+    settings.ValidateReminderCache(new CodexAccountStamp(789, 456));
+    True(settings.ResetCreditExpiresAt is null && settings.LastResetReminderKey is null);
+    Equal(QuotaPeriod.FiveHours, settings.SelectedPeriod);
+    False(settings.ResetCreditReminderEnabled);
+    settings.ResetCreditExpiresAt = expiry;
+    settings.ValidateReminderCache(a);
+    True(settings.ResetCreditExpiresAt is null);
+}
 
 static void TestFiveHours()
 {
